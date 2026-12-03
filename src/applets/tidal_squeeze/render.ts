@@ -1,9 +1,9 @@
-import { bulgeAt, TUGS_REMEMBERED, type Moon } from "./model";
+import { bulgeAt, TUGS_REMEMBERED, type Interior, type Moon } from "./model";
 
 export const VIEW_W = 1280;
 export const VIEW_H = 720;
-export const CLOSE_W = 300;
-export const CLOSE_H = 200;
+export const CLOSE_W = 340;
+export const CLOSE_H = 215;
 
 const CX = 645;
 const CY = 385;
@@ -198,17 +198,68 @@ export type CloseView = {
   history: number[];
   /** The chart runs from −span to +span (fraction of the average). */
   span: number;
+  /** What is inside, for the real moons: drawn as a cut-away coloured by temperature. */
+  inside: Interior | null;
 };
+
+/** Temperature (K) to colour: dark blue when frozen hard, pale at water's melting point, glowing when rock is hot. */
+const T_STOPS: [number, [number, number, number]][] = [
+  [60, [40, 52, 110]],
+  [150, [92, 125, 205]],
+  [273, [215, 228, 242]],
+  [500, [196, 168, 130]],
+  [1000, [222, 122, 58]],
+  [1500, [255, 196, 96]],
+  [2000, [255, 240, 200]]
+];
+
+export function tempColour(T: number): string {
+  if (T <= T_STOPS[0][0]) {
+    return `rgb(${T_STOPS[0][1].join(",")})`;
+  }
+  for (let i = 1; i < T_STOPS.length; i += 1) {
+    if (T <= T_STOPS[i][0]) {
+      const [t0, c0] = T_STOPS[i - 1];
+      const [t1, c1] = T_STOPS[i];
+      const f = (T - t0) / (t1 - t0);
+      return `rgb(${[0, 1, 2].map((k) => Math.round(c0[k] + (c1[k] - c0[k]) * f)).join(",")})`;
+    }
+  }
+  return `rgb(${T_STOPS[T_STOPS.length - 1][1].join(",")})`;
+}
+
+const OCEAN = "#2f7de1";
+const MAGMA = "#ff5a1f";
+
+/**
+ * The moon cut in half, coloured by temperature, with any ocean or magma layer in its own colour.
+ * Depth is drawn as √(depth / radius), so the thin outer layers are wide enough to see.
+ */
+function drawInside(ctx: CanvasRenderingContext2D, inside: Interior, cx: number, cy: number, R: number): void {
+  const N = 90;
+  for (let i = 0; i < N; i += 1) {
+    const s = (i + 0.5) / N;
+    const depth = inside.radiusKm * s * s;
+    const layer = inside.layers.find((l) => depth >= l.from && depth <= l.to);
+    ctx.fillStyle = layer?.kind === "ocean" ? OCEAN : layer?.kind === "magma" ? MAGMA : tempColour(inside.tempAt(depth));
+    ctx.beginPath();
+    ctx.arc(cx, cy, R * (1 - i / N), 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/** Drawn radius (from the centre) of a depth, matching drawInside. */
+const drawnRadius = (inside: Interior, depthKm: number, R: number): number => R * (1 - Math.sqrt(Math.max(0, depthKm) / inside.radiusKm));
 
 export function renderClose(ctx: CanvasRenderingContext2D, v: CloseView): void {
   ctx.clearRect(0, 0, CLOSE_W, CLOSE_H);
-  text(ctx, `${v.moon.name} close up`, 6, 12, INK, 12, "left");
-  text(ctx, "stretch exaggerated", 6, 27, MUTED, 10, "left", 500);
+  text(ctx, v.inside ? `Inside ${v.moon.name}` : `${v.moon.name} close up`, 6, 12, INK, 12, "left");
+  text(ctx, v.inside ? "depth and stretch exaggerated" : "stretch exaggerated", 6, 27, MUTED, 10, "left", 500);
 
   // The moon, stretched towards the planet (to the left) by its tidal bulge.
-  const cx = 78;
+  const cx = 82;
   const cy = 112;
-  const R = 46;
+  const R = 54;
   const stretch = 0.07 * bulgeAt(v.rDrawn);
   const glow = ctx.createRadialGradient(cx, cy, R * 0.5, cx, cy, R * 1.6);
   glow.addColorStop(0, `rgba(255, 140, 60, ${0.55 * v.heat})`);
@@ -223,14 +274,60 @@ export function renderClose(ctx: CanvasRenderingContext2D, v: CloseView): void {
   ctx.beginPath();
   ctx.arc(cx, cy, R, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.fillStyle = heatColour(v.heat);
-  ctx.beginPath();
-  ctx.ellipse(cx, cy, R * (1 + stretch), R * (1 - stretch / 2), 0, 0, Math.PI * 2);
-  ctx.fill();
-  text(ctx, `← to ${v.moon.planet}`, cx, cy + R + 24, MUTED, 10, "center", 500);
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(1 + stretch, 1 - stretch / 2);
+  if (v.inside) {
+    drawInside(ctx, v.inside, 0, 0, R);
+  } else {
+    ctx.fillStyle = heatColour(v.heat);
+    ctx.beginPath();
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+  text(ctx, `← to ${v.moon.planet}`, cx, cy + R + 16, MUTED, 10, "center", 500);
+
+  if (v.inside) {
+    // Label the lid and the melted layer, if any, with lines to where they sit.
+    const ins = v.inside;
+    const labels: { depth: number; label: string; colour: string }[] = [
+      { depth: ins.lidKm / 2, label: `${ins.melt === "ocean" ? "ice" : "crust"} ${Math.round(ins.lidKm)} km`, colour: INK }
+    ];
+    if (ins.meltKm > 0.5) {
+      labels.push({
+        depth: ins.lidKm + ins.meltKm / 2,
+        label: `${ins.melt} ${Math.round(ins.meltKm)} km`,
+        colour: ins.melt === "ocean" ? "#7fb6ff" : "#ff9a6b"
+      });
+    }
+    labels.forEach((l, k) => {
+      const r = drawnRadius(ins, l.depth, R);
+      const a = -Math.PI / 4 + k * 0.32;
+      const px = cx + r * Math.cos(a);
+      const py = cy + r * Math.sin(a);
+      const ty = cy - R + 2 + 16 * k;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(cx + R + 8, ty);
+      ctx.stroke();
+      text(ctx, l.label, cx + R + 11, ty, l.colour, 10, "left", 600);
+    });
+    // Colour key.
+    const kx = 6;
+    const ky = CLOSE_H - 10;
+    const g = ctx.createLinearGradient(kx + 28, 0, kx + 108, 0);
+    [60, 150, 273, 600, 1200, 2000].forEach((T, k, all) => g.addColorStop(k / (all.length - 1), tempColour(T)));
+    ctx.fillStyle = g;
+    ctx.fillRect(kx + 28, ky - 4, 80, 8);
+    text(ctx, "cold", kx, ky, MUTED, 9, "left", 500);
+    text(ctx, "hot", kx + 112, ky, MUTED, 9, "left", 500);
+  }
 
   // Bulge size over the last few orbits.
-  const left = 168;
+  const left = 232;
   const right = CLOSE_W - 8;
   const top = 50;
   const bottom = 170;

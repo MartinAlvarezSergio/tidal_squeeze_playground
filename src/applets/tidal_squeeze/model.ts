@@ -189,3 +189,104 @@ export function insideAt(flow: number): Inside {
   if (flow >= 0.01) return "ocean";
   return "frozen";
 }
+
+// ─── Inside the moon: temperature and melting ────────────────────────────────
+
+/** What each real moon is made of, from the surface down (thicknesses in km). */
+export type Build = {
+  /** Surface temperature (K). */
+  surfaceK: number;
+  /** Water (ice or ocean) on top of the rock, km; 0 for Io. */
+  waterKm: number;
+  /** Iron core radius as a share of the moon's radius; 0 if none. */
+  coreFrac: number;
+};
+
+export const BUILDS: Record<string, Build> = {
+  // Io: rock with an iron core about half its radius.
+  io: { surfaceK: 110, waterKm: 0, coreFrac: 0.5 },
+  // Europa: roughly 130 km of water over rock, and an iron core.
+  europa: { surfaceK: 100, waterKm: 130, coreFrac: 0.4 },
+  // Enceladus: about 60 km of water over a rocky core of radius 190 km.
+  enceladus: { surfaceK: 75, waterKm: 60, coreFrac: 0 }
+};
+
+/** Ice conducts heat at about 3 W per metre per kelvin; water freezes near 273 K. */
+const ICE_K = 3;
+const WATER_MELT = 273;
+/** Rock starts to melt near 1,400 K; Io's crust stays about 30 km thick, cooled by its volcanoes. */
+const ROCK_MELT = 1400;
+const IO_CRUST_KM = 30;
+/** Heat flow (W/m²) above which rock under the crust starts to melt (as for "volcanoes"), and the magma layer at Io's 2.4 W/m². */
+const MAGMA_START = 0.5;
+const IO_MAGMA_KM = 50;
+
+export type Layer = { kind: "ice" | "ocean" | "crust" | "magma" | "rock" | "core"; from: number; to: number };
+
+/** The inside at one moment: layers by depth (km), and temperature (K) at any depth. */
+export type Interior = {
+  radiusKm: number;
+  layers: Layer[];
+  tempAt: (depthKm: number) => number;
+  /** Thickness of the melted layer (ocean or magma), km, and of the solid lid above it. */
+  meltKm: number;
+  lidKm: number;
+  melt: "ocean" | "magma";
+};
+
+/**
+ * The inside of a moon whose interior holds `warmth` of the heat it has today (0 = cold start,
+ * 1 = today's). It is drawn as the balance it would reach with heat flow q = warmth × today's:
+ * - Icy moons: the ice shell is as thick as conduction needs to carry q out, k·ΔT/q; below it the
+ *   water is liquid. Europa today: about 16 km of ice over a 115 km ocean.
+ * - Io: a 30 km crust, and under it a magma layer once q passes 0.5 W/m², about 50 km at today's.
+ * Deeper rock warms toward the centre as the moon heats. Illustrative, not a full thermal model.
+ */
+export function interiorAt(moon: Moon, warmth: number): Interior {
+  const b = BUILDS[moon.id] ?? BUILDS.io;
+  const R = moon.radiusKm;
+  const q = Math.max(0, warmth) * heatFlow(moon, moon.forcedE);
+  const w = Math.max(0, Math.min(1, warmth));
+  const layers: Layer[] = [];
+  let tempAt: (d: number) => number;
+  let meltKm = 0;
+  let lidKm = 0;
+  const coreTop = R * (1 - b.coreFrac);
+  if (b.waterKm > 0) {
+    const L = b.waterKm;
+    lidKm = q > 0 ? Math.min(L, (ICE_K * (WATER_MELT - b.surfaceK)) / q / 1000) : L;
+    meltKm = L - lidKm;
+    const iceBase = meltKm > 0 ? WATER_MELT : b.surfaceK + (q * L * 1000) / ICE_K;
+    const rockTop = Math.min(WATER_MELT, iceBase);
+    const centre = rockTop + 500 * w;
+    layers.push({ kind: "ice", from: 0, to: lidKm });
+    if (meltKm > 0) {
+      layers.push({ kind: "ocean", from: lidKm, to: L });
+    }
+    layers.push({ kind: "rock", from: L, to: b.coreFrac > 0 ? coreTop : R });
+    if (b.coreFrac > 0) {
+      layers.push({ kind: "core", from: coreTop, to: R });
+    }
+    tempAt = (d) =>
+      d <= lidKm ? b.surfaceK + ((iceBase - b.surfaceK) * d) / Math.max(1e-6, lidKm) : d <= L ? WATER_MELT : rockTop + ((centre - rockTop) * (d - L)) / (R - L);
+    return { radiusKm: R, layers, tempAt, meltKm, lidKm, melt: "ocean" };
+  }
+  // Io: rock all the way down.
+  lidKm = IO_CRUST_KM;
+  const today = heatFlow(moon, moon.forcedE);
+  meltKm = q > MAGMA_START ? Math.min(80, (IO_MAGMA_KM * (q - MAGMA_START)) / (today - MAGMA_START)) : 0;
+  const crustBase = b.surfaceK + (ROCK_MELT - b.surfaceK) * Math.min(1, q / MAGMA_START);
+  const centre = crustBase + 500 * w;
+  layers.push({ kind: "crust", from: 0, to: lidKm });
+  if (meltKm > 0) {
+    layers.push({ kind: "magma", from: lidKm, to: lidKm + meltKm });
+  }
+  layers.push({ kind: "rock", from: lidKm + meltKm, to: coreTop }, { kind: "core", from: coreTop, to: R });
+  tempAt = (d) =>
+    d <= lidKm
+      ? b.surfaceK + ((crustBase - b.surfaceK) * d) / lidKm
+      : d <= lidKm + meltKm
+        ? ROCK_MELT + 100
+        : crustBase + ((centre - crustBase) * (d - lidKm - meltKm)) / (R - lidKm - meltKm);
+  return { radiusKm: R, layers, tempAt, meltKm, lidKm, melt: "magma" };
+}

@@ -23,6 +23,7 @@ import {
   heatAt,
   heatFlow,
   insideAt,
+  interiorAt,
   IO_DISTANCE_KM,
   MOONS,
   relax,
@@ -61,6 +62,8 @@ const TIP = {
 const ORBIT_SECONDS = 3.5;
 /** Animated time (s) for the orbit to round off, or to be pumped back up: far faster than in reality. */
 const RELAX_SECONDS = 6;
+/** Animated time (s) for the inside to warm up or cool down: millions of years in reality. */
+const WARM_SECONDS = 8;
 const HISTORY = 240;
 const REAL_RATIO = 2;
 const YOURS = "yours";
@@ -96,7 +99,8 @@ function fmtWatts(w: number): string {
 
 function freshState(e: number) {
   // The first tug is placed at the closest point so the trail of tug marks shows from the start.
-  return { p: 0, e, partner: 0, third: 0, inner: 0, tug: { angle: 0, age: 99 } as { angle: number; age: number }, history: [] as number[] };
+  // The inside starts cold: warmth 0 of the heat it holds today.
+  return { p: 0, e, partner: 0, third: 0, inner: 0, warmth: 0, tug: { angle: 0, age: 99 } as { angle: number; age: number }, history: [] as number[] };
 }
 
 export function TidalSqueezeCanvas({ host }: Props): JSX.Element {
@@ -112,6 +116,7 @@ export function TidalSqueezeCanvas({ host }: Props): JSX.Element {
   const [running, setRunning] = useState(true);
   const [e, setE] = useState(MOONS[0].forcedE);
   const [orbits, setOrbits] = useState(0);
+  const [warmth, setWarmth] = useState(0);
 
   useCanvasBackingStore([closeRef]);
 
@@ -146,6 +151,8 @@ export function TidalSqueezeCanvas({ host }: Props): JSX.Element {
         } else {
           // The tugs keep the orbit oval only as far as they keep landing on the same spot.
           st.e = relax(st.e, s.moon.forcedE * tugsLineUp(s.ratio) ** 2, dt, RELAX_SECONDS);
+          // The inside heads for the warmth today's heating would hold: more heat, more melting.
+          st.warmth = relax(st.warmth, (st.e / s.moon.forcedE) ** 2, dt, WARM_SECONDS);
           st.partner += (2 * Math.PI * dp) / s.ratio;
           st.third += (2 * Math.PI * dp) / (2 * s.ratio);
           st.inner += (2 * Math.PI * dp) / (s.moon.inner?.ratio ?? 0.5);
@@ -190,12 +197,14 @@ export function TidalSqueezeCanvas({ host }: Props): JSX.Element {
           rDrawn: distanceAt(eDrawn, st.p),
           heat: glow,
           history: st.history,
-          span: bulgeSwing(st.e) > 0.028 ? 0.07 : 0.03
+          span: bulgeSwing(st.e) > 0.028 ? 0.07 : 0.03,
+          inside: s.isYours ? null : interiorAt(s.moon, st.warmth)
         });
       }
       if (now - lastUi > 150) {
         lastUi = now;
         setE(st.e);
+        setWarmth(st.warmth);
         setOrbits(Math.floor(st.p));
       }
       raf = requestAnimationFrame(tick);
@@ -205,7 +214,9 @@ export function TidalSqueezeCanvas({ host }: Props): JSX.Element {
   }, [reducedMotion]);
 
   const flow = isYours ? yourMoonFlow(distance, e) : heatFlow(moon, e);
-  const inside = insideAt(flow);
+  // Real moons: what has melted so far. Your moon: what its heat would do.
+  const interior = isYours ? null : interiorAt(moon, warmth);
+  const inside: Inside = interior ? (interior.meltKm > 0 ? (interior.melt === "ocean" ? "ocean" : "volcanoes") : "frozen") : insideAt(flow);
 
   // Tick off goals as your moon meets them.
   useEffect(() => {
@@ -224,6 +235,7 @@ export function TidalSqueezeCanvas({ host }: Props): JSX.Element {
     const startE = id === YOURS ? START_E : (MOONS.find((q) => q.id === id) ?? MOONS[0]).forcedE;
     state.current = freshState(startE);
     setE(startE);
+    setWarmth(0);
   }
 
   const toolbar = (
@@ -348,7 +360,7 @@ export function TidalSqueezeCanvas({ host }: Props): JSX.Element {
           <li>{moon.name} going round {moon.planet}, with {moon.partner}{moon.third ? ` and ${moon.third.name}` : ""} farther out{moon.inner ? `, and ${moon.inner.name} closer in` : ""}. Its orbit is very slightly oval; the drawing stretches the oval so you can see it.</li>
         )}
         <li>{moon.planet}'s gravity pulls harder on the moon's near side than its far side, stretching it into a slight rugby-ball shape: the tidal bulge.</li>
-        <li>Bottom right: the moon close up, and the size of its bulge over time.</li>
+        <li>Bottom right: inside the moon, coloured by temperature, and the size of its bulge over time. Each moon starts cold; the tidal heat then melts a shell under its cold lid: an ocean under Europa's and Enceladus's ice, magma under Io's crust.</li>
       </ul>
       <h4>Tides, then resonance, then heat</h4>
       <ul>
@@ -372,7 +384,8 @@ export function TidalSqueezeCanvas({ host }: Props): JSX.Element {
         <li>Heat today is taken from measurements (Io about 10¹⁴ W; Enceladus about 16 GW, from Cassini) and scaled with the square of the eccentricity, as tidal heating theory gives. Europa's has never been measured: its 10¹² W is a typical model estimate, and some models give ten times less.</li>
         <li>How well the tugs keep the orbit oval is judged from where the last {TUGS_REMEMBERED} landed. Real resonances work over a narrow range of rhythms like this, but through subtler orbital physics.</li>
         <li>Your moon is Io-sized and its heat scales from Io's, as the square of the eccentricity and the distance to the power −7.5. The lines between volcanoes, a hidden ocean and frozen through are rough: they depend on what the moon is made of.</li>
-        <li>Rounding off the orbit, or pumping it back up, takes a few seconds here. In reality it would take a very long time.</li>
+        <li>Rounding off the orbit, or pumping it back up, takes a few seconds here. In reality it would take a very long time. So does warming up or freezing inside: millions of years.</li>
+        <li>The inside is a simple balance. The ice is as thick as it must be to let the heat out by conduction, which gives Europa about 16 km of ice over a 115 km ocean. Io's crust is held at 30 km (its volcanoes carry heat up), with a magma layer reaching about 50 km. Deeper temperatures are illustrative, and Enceladus's heat is spread evenly, though really its ice is thinnest at the south pole.</li>
         <li>Orbits are drawn round and not to scale. The bulge is shown pointing straight at the planet; in reality it also rocks a little from side to side.</li>
       </ul>
     </>
